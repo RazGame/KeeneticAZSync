@@ -128,12 +128,12 @@ export function startServer(configPath, port = 8787, host = '127.0.0.1') {
         const body = await readBody(req);
         configurationIdle();
         const cfg = loadConfig(configPath);
-        let updated;
-        try { updated = upsertMapping(cfg, body.mapping, body.previousName ?? null); }
+        let saved;
+        try { saved = upsertMapping(cfg, body.mapping, body.previousName ?? null); }
         catch (error) { throw httpError(400, error.message); }
-        saveConfig(configPath, updated);
-        const mapping = body.previousName == null ? updated.mappings.at(-1) : updated.mappings.find((m) => m.name === body.previousName);
-        sendJson(res, 200, { mapping, config: publicConfig(updated), revision: configRevision(updated) }); return;
+        const { config: updated, mapping, reused } = saved;
+        if (!reused) saveConfig(configPath, updated);
+        sendJson(res, 200, { mapping, reused, config: publicConfig(updated), revision: configRevision(updated) }); return;
       }
 
       if (req.method === 'POST' && p === '/api/mapping-remove') {

@@ -155,6 +155,7 @@ async function mappingWizardAction(s,action){
     }
     const data=await api('/api/mapping-save',{mapping:f,previousName:s.previousName});
     CONFIG=data.config;s.previousName=data.mapping.name;s.saved=true;s.busy=false;s.phase='plan';
+    if(data.reused){f.enabled=data.mapping.enabled!==false;toast('Такая связь уже есть. Открыта существующая связь');}
     renderMappings();await mwCheckPlan(s);
   }catch(e){s.error=e.message;s.busy=false;if(action==='apply'){if(s.plan?.mode==='create'){s.interfaceMode='existing';s.form.activate=true;}s.plan=null;s.planToken=null;}renderMappingWizard();}
 }

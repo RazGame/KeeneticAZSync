@@ -39,6 +39,17 @@ test('wizard saves just its mapping, previews without writing, rejects stale pla
   assert.equal(saved.config.servers.VPS.connections.ovpn.password, PASSWORD_MASK);
   assert.equal(loadConfig(file).servers.VPS.connections.ovpn.password, 'preserve');
   const name = saved.mapping.name;
+  const stored = fs.readFileSync(file);
+  const [retry, repeated] = await Promise.all([true, false].map(enabled => post('/api/mapping-save', { mapping: { ...saved.mapping, enabled } })));
+  for (const response of [retry, repeated]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.reused, true);
+    assert.equal(response.mapping.name, name);
+    assert.equal(response.mapping.enabled, false);
+    assert.equal(response.revision, saved.revision);
+    assert.equal(response.config.mappings.length, 1);
+  }
+  assert.deepEqual(fs.readFileSync(file), stored);
   const plan = await post('/api/plan', { name, interfaceMode: 'new' });
   assert.equal(plan.plan.mode, 'create'); assert.equal(writes, 0);
   assert.match((await post('/api/plan', { name, interfaceMode: 'existing' })).error, /больше не найден/);

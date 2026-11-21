@@ -53,8 +53,8 @@ test('order survives YAML, encryption and mapping creation/editing without losin
   const cfg = fixture();
   const restored = parseConfigText(decrypt(encrypt(dumpConfig(cfg), 'test-passphrase'), 'test-passphrase'));
   assert.deepEqual(restored.displayOrder, cfg.displayOrder);
-  const created = upsertMapping(restored, { router: 'Alpha', server: '10', connection: 'wg', client: 'New', interface: 'NewVPN' });
-  const edited = upsertMapping(created, { ...created.mappings[0], client: 'Changed' }, created.mappings[0].name);
+  const { config: created } = upsertMapping(restored, { router: 'Alpha', server: '10', connection: 'wg', client: 'New', interface: 'NewVPN' });
+  const { config: edited } = upsertMapping(created, { ...created.mappings[0], client: 'Changed' }, created.mappings[0].name);
   assert.deepEqual(edited.displayOrder, cfg.displayOrder);
   assert.equal(edited.servers['10'].connections.wg.password, 'keep');
   assert.deepEqual(edited.extra, { retained: true });
