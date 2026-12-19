@@ -17,6 +17,7 @@ import { readJsonBody, createAccessPolicy, checkRequestOrigin, responseHeaders, 
 import { configSnapshot, configRevision, publicConfig, mergePasswords, requireRevision, PASSWORD_MASK } from './config-store.js';
 import { createSpeedTests } from './iperf.js';
 import { createTrafficMonitor } from './traffic.js';
+import { createRouterStatusReader } from './router-status.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const INDEX = path.join(DIR, '..', 'web', 'index.html');
@@ -52,6 +53,7 @@ export function startServer(configPath, port = 8787, host = '127.0.0.1') {
   const panelWrites = new Set();
   const speedTests = createSpeedTests({historyFile:path.join(path.dirname(configPath),'speed-tests.json')});
   const trafficMonitor = createTrafficMonitor();
+  const readRouterStatus = createRouterStatusReader();
   const configurationIdle = () => {
     if (routerWrites.size || panelWrites.size) throw httpError(409, 'Дождитесь завершения операции с устройством перед изменением конфигурации');
   };
@@ -279,18 +281,7 @@ export function startServer(configPath, port = 8787, host = '127.0.0.1') {
         const router = Object.hasOwn(cfg.routers, routerName) ? cfg.routers[routerName] : null;
         if (!router) { sendJson(res, 404, { error: `роутер "${routerName}" не найден` }); return; }
 
-        try {
-          const keen = new Keenetic({
-            endpoints: router.endpoints || router.endpoint,
-            username: router.username, password: router.password,
-            insecure: router.insecure === true,
-          });
-          await keen.connect();
-          const states = await keen.interfaceStates();
-          sendJson(res, 200, { ok: true, interfaces: states });
-        } catch (e) {
-          sendJson(res, 200, { ok: false, error: safeMessage(e.message), interfaces: {} });
-        }
+        sendJson(res, 200, await readRouterStatus(routerName, router));
         return;
       }
 

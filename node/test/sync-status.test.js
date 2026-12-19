@@ -38,17 +38,17 @@ test('VPN status refreshes after switching, stops fast polling on connection and
   f.followSyncConnection(f.group,'M');await f.advance(1999);assert.equal(calls,1);
   await f.advance(1);assert.equal(f.row.vpnStatus.textContent,'Подключено');assert.equal(f.poll.fast.size,0);
   assert.equal(f.row.plan,plan);assert.equal(f.row.planToken,'preserve');assert.equal(f.row.checkbox.checked,true);
-  await f.advance(14999);assert.equal(calls,2);await f.advance(1);assert.equal(calls,3);
+  await f.advance(29999);assert.equal(calls,2);await f.advance(1);assert.equal(calls,3);
 });
 
 test('fast connection checks expire after 30 seconds and unavailable routers back off to 60 seconds',async()=>{
   let calls=0,fail=false;const f=fixture(async()=>{calls++;return fail?{ok:false,error:'unavailable'}:connected(false);});
   f.startSyncStatus();await f.advance(250);f.followSyncConnection(f.group,'M');await f.advance(30000);
-  assert.equal(f.poll.fast.size,0);const fastCalls=calls;await f.advance(14999);assert.equal(calls,fastCalls);
+  assert.equal(f.poll.fast.size,0);const fastCalls=calls;await f.advance(29999);assert.equal(calls,fastCalls);
   fail=true;await f.advance(1);assert.equal(calls,fastCalls+1);assert.equal(f.row.vpnStatus.textContent,'Недоступен');
-  await f.advance(29999);assert.equal(calls,fastCalls+1);await f.advance(1);assert.equal(calls,fastCalls+2);
+  await f.advance(59999);assert.equal(calls,fastCalls+1);await f.advance(1);assert.equal(calls,fastCalls+2);
   await f.advance(59999);assert.equal(calls,fastCalls+2);fail=false;await f.advance(1);assert.equal(calls,fastCalls+3);
-  await f.advance(15000);assert.equal(calls,fastCalls+4);
+  await f.advance(30000);assert.equal(calls,fastCalls+4);
 });
 
 test('hidden tabs discard in-flight status, stop polling and refresh on return; other sections and logout stay idle',async()=>{
@@ -70,11 +70,28 @@ test('status requests coalesce per router and a response from before switching c
   assert.equal(f.row.info.connected,true);assert.equal(f.poll.reads.size,0);
 });
 
-test('automatic status polling uses two workers and skips routers with configuration work',async()=>{
-  const gates=[deferred(),deferred(),deferred()];let calls=0;
+test('four router cards start status reads independently and skip routers with configuration work',async()=>{
+  const gates=Array.from({length:5},deferred);let calls=0;
   const f=fixture(async()=>await gates[calls++].promise);
-  f.view.groups.push({router:'R2',rows:[]},{router:'R3',rows:[]},{router:'busy',rows:[]});
-  f.view.routers.set('busy',Symbol());f.startSyncStatus();const flight=f.advance(250);assert.equal(calls,2);
-  gates[0].resolve(connected(true));await new Promise(r=>setImmediate(r));assert.equal(calls,3);
-  gates[1].resolve(connected(true));gates[2].resolve(connected(true));await flight;assert.equal(calls,3);
+  for(const router of ['R2','R3','R4','R5','busy'])f.view.groups.push({router,rows:[]});
+  f.view.routers.set('busy',Symbol());f.startSyncStatus();const flight=f.advance(250);assert.equal(calls,4);
+  gates[3].resolve(connected(true));await new Promise(r=>setImmediate(r));assert.equal(calls,5);
+  for(const gate of gates)gate.resolve(connected(true));
+  await flight;assert.equal(calls,5);
+});
+
+test('active VPN outside the synchronization list is displayed and cleared on error',async()=>{
+  const f=fixture(async()=>({ok:true,interfaces:{
+    VPN:{name:'Wireguard0',description:'VPN',up:false,connected:false},
+    NewVPN:{name:'Wireguard3',description:'NewVPN',up:true,connected:true},
+  }}));
+  f.group.unmappedStatus={hidden:true,textContent:''};
+  await f.refreshSyncRouter(f.group);
+  assert.equal(f.group.unmappedStatus.hidden,false);
+  assert.match(f.group.unmappedStatus.textContent,/NewVPN/);
+  assert.equal(f.row.vpnStatus.textContent,'Выключено');
+  f.context.api=async()=>({ok:false,error:'timeout'});
+  await f.refreshSyncRouter(f.group);
+  assert.equal(f.group.unmappedStatus.hidden,true);
+  assert.equal(f.row.vpnStatus.textContent,'Недоступен');
 });

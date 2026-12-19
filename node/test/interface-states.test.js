@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Keenetic } from '../src/keenetic.js';
 
 test('router status distinguishes a disconnected enabled interface from a disabled one, and reports read errors', async t => {
@@ -27,4 +28,17 @@ test('switching to a disappeared interface never disables the other connections'
   t.mock.method(keen, 'rci', async commands => { sent.push(...commands); return []; });
   await assert.rejects(() => keen.switchActiveInterface('Missing', ['Current', 'Missing']), /не найден/);
   assert.deepEqual(sent, []);
+});
+
+test('status reads can move to a backup endpoint after a slow endpoint times out', async t => {
+  const keen = new Keenetic({ endpoints: ['http://slow', 'https://backup'] });
+  const tried = [];
+  t.mock.method(keen, '_authOn', async (endpoint, signal) => {
+    tried.push(endpoint);
+    if (endpoint === 'http://slow') await delay(1000, undefined, { signal });
+    return { jar: {} };
+  });
+  const active = await keen.connect({ signal: AbortSignal.timeout(500), endpointTimeout: 20 });
+  assert.equal(active, 'https://backup');
+  assert.deepEqual(tried, ['http://slow', 'https://backup']);
 });

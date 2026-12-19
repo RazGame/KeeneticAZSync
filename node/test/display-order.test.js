@@ -36,6 +36,32 @@ test('one order policy handles numeric IDs, stable connection order and browser 
   assert.equal(JSON.stringify(browser.DisplayOrder.mappings(cfg)), JSON.stringify(DisplayOrder.mappings(cfg)));
 });
 
+test('mapping choices distinguish same-type panels and use the router client name', () => {
+  const cfg = fixture();
+  const first = cfg.servers['2'].connections.wg;
+  first.url = 'https://vpn.example:5443';
+  cfg.servers['2'].connections.wg3 = { type: 'wg-easy', url: 'https://vpn.example:6443' };
+  cfg.mappings[0].client = 'router-beta-north';
+  const html = fs.readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  const panelCode = html.slice(html.indexOf('const CONN_LABEL='), html.indexOf('/* ACCESS */'));
+  const wizard = fs.readFileSync(new URL('../web/mappings.js', import.meta.url), 'utf8');
+  const context = vm.createContext({ CONFIG: cfg, URL, esc: String });
+  vm.runInContext(panelCode + wizard + '\nglobalThis.names={connOptsFor,mwSuggestedClient,mwExistingClient};', context);
+  assert.match(context.names.connOptsFor('2', 'wg3'), /AmneziaWG · vpn\.example:5443/);
+  assert.match(context.names.connOptsFor('2', 'wg3'), /value="wg3" selected>AmneziaWG · vpn\.example:6443/);
+  cfg.servers['2'].connections.wg3.label = 'AWG 3.1';
+  assert.match(context.names.connOptsFor('2', 'wg3'), /value="wg3" selected>AWG 3\.1 · AmneziaWG/);
+  const state = { form: { router: 'Beta', server: '2', connection: 'wg' }, clients: ['other', 'router-beta-north'] };
+  assert.equal(context.names.mwSuggestedClient(state), 'router-beta-north');
+  assert.equal(context.names.mwExistingClient(state), 'router-beta-north');
+  cfg.routers.Beta.clientName = 'router-beta-west';
+  assert.equal(context.names.mwSuggestedClient(state), 'router-beta-west');
+  assert.equal(parseConfigText(dumpConfig(cfg)).routers.Beta.clientName, 'router-beta-west');
+  assert.equal(parseConfigText(dumpConfig(cfg)).servers['2'].connections.wg3.label, 'AWG 3.1');
+  cfg.routers.Beta.clientName = 'router invalid';
+  assert.throws(() => dumpConfig(cfg), /Имя VPN-клиента/);
+});
+
 test('stale and duplicate order entries are cleaned; new entries append; legacy config needs no migration write', () => {
   const cfg = fixture();
   cfg.displayOrder = { servers: ['Third', 'gone', 'Third'], routers: ['Beta', 'deleted'] };
@@ -90,15 +116,16 @@ test('saving reordered access cards preserves rename positions, mapping referenc
   const cfg = fixture();
   const serverCard = (oldId, id = oldId) => ({ fields: {
     '.s-id': { value: id, dataset: { oldId } }, '.s-host': { value: '192.0.2.1' }, '.s-domain': { value: '' }, '.s-use-domain': { checked: false },
-  }, connections: [{ dataset: { cid: 'wg' }, fields: { '.c-type': { value: 'wg-easy' }, '.c-url': { value: 'http://panel' }, '.c-user': { value: 'admin' }, '.c-pass': { value: 'keep' }, '.c-insec': { checked: true } } }] });
+  }, connections: [{ dataset: { cid: 'wg' }, fields: { '.c-type': { value: 'wg-easy' }, '.c-label': { value: 'Отдельная панель' }, '.c-url': { value: 'http://panel' }, '.c-user': { value: 'admin' }, '.c-pass': { value: 'keep' }, '.c-insec': { checked: true } } }] });
   const routerCard = (oldId, id = oldId) => ({ fields: {
-    '.r-id': { value: id, dataset: { oldId } }, '.r-eps': { value: 'http://router' }, '.r-user': { value: 'admin' }, '.r-pass': { value: 'keep-router' }, '.r-insec': { checked: false },
+    '.r-id': { value: id, dataset: { oldId } }, '.r-client-name': { value: 'router-example' }, '.r-eps': { value: 'http://router' }, '.r-user': { value: 'admin' }, '.r-pass': { value: 'keep-router' }, '.r-insec': { checked: false },
   } });
   const servers = [serverCard('Third', 'RenamedServer'), serverCard('10'), serverCard('2')];
   const routers = [routerCard('Alpha', 'RenamedRouter'), routerCard('Beta')];
   let saved;
   const context = {
     CONFIG: cfg,
+    isVpnClientName: value => value === 'router-example',
     $: (selector, card) => card.fields[selector],
     $$: (selector, card) => selector === '.conn-row' ? card.connections : selector.includes('panelsBox') ? servers : routers,
     api: async (url, body) => { assert.equal(url, '/api/config'); saved = body.config; return {config:body.config}; },
@@ -112,6 +139,8 @@ test('saving reordered access cards preserves rename positions, mapping referenc
   assert.equal(saved.mappings.find(m => m.name === 'a-third').server, 'RenamedServer');
   assert.equal(saved.mappings.find(m => m.name === 'a-third').router, 'RenamedRouter');
   assert.equal(saved.servers.RenamedServer.connections.wg.password, 'keep');
+  assert.equal(saved.servers.RenamedServer.connections.wg.label, 'Отдельная панель');
+  assert.equal(saved.routers.RenamedRouter.clientName, 'router-example');
   assert.deepEqual(saved.extra, cfg.extra);
 });
 

@@ -38,3 +38,13 @@ test('initial HTML hides both private UI and login until the session check resol
     assert.equal(nodes.loginPass.value, '');
   }
 });
+
+test('API timeout remains active while waiting for the response body', async () => {
+  const code = html.slice(html.indexOf('async function api('), html.indexOf('/* nav */'));
+  const context = vm.createContext({AbortController,setTimeout,clearTimeout,
+    fetch:async (url,{signal})=>({status:200,ok:true,json:()=>new Promise((resolve,reject)=>{
+      signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+    })})});
+  vm.runInContext(code,context);
+  await assert.rejects(()=>context.api('/api/router-status',undefined,25),/таймаут/);
+});

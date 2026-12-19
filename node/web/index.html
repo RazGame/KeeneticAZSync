@@ -355,31 +355,34 @@ function showConfirm(msg, action = 'Применить') {
 
 async function api(path,body,timeoutMs=60000,responseType='json'){
   const ctrl=new AbortController();const t=setTimeout(()=>ctrl.abort(),timeoutMs);
-  let r;
   const headers = body ? { 'Content-Type': 'application/json' } : {};
   if(body&&['/api/config','/api/import','/api/import-enc'].includes(path))body={...body,revision:CONFIG_REV};
-  try{ 
-    r=await fetch(path,{
+  try{
+    const r=await fetch(path,{
       method:body?'POST':'GET',
       credentials:'same-origin',
       headers,
       body:body?JSON.stringify(body):undefined,
       signal:ctrl.signal
-    }); 
-  }
-  catch(e){ throw new Error(e.name==='AbortError'?'таймаут — роутер недоступен?':e.message); }
-  finally{ clearTimeout(t); }
+    });
 
-  if (r.status === 401) {
-    showLoginScreen();
-    throw Object.assign(new Error('Требуется авторизация'),{status:401});
-  }
+    if (r.status === 401) {
+      showLoginScreen();
+      throw Object.assign(new Error('Требуется авторизация'),{status:401});
+    }
 
-  if(responseType==='text'){
-    if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(j.error||`HTTP ${r.status}`);}
-    return r.text();
-  }
-  const j=await r.json(); if(j.error||!r.ok)throw Object.assign(new Error(j.error||`HTTP ${r.status}`),{status:r.status}); if(j.revision)CONFIG_REV=j.revision; return j;
+    if(responseType==='text'&&r.ok)return await r.text();
+    const j=await r.json().catch(e=>{
+      if(responseType!=='text'||ctrl.signal.aborted)throw e;
+      return {};
+    });
+    if(j.error||!r.ok)throw Object.assign(new Error(j.error||`HTTP ${r.status}`),{status:r.status});
+    if(j.revision)CONFIG_REV=j.revision;
+    return j;
+  }catch(e){
+    if(ctrl.signal.aborted)throw new Error('таймаут — роутер недоступен?');
+    throw e;
+  }finally{clearTimeout(t);}
 }
 
 /* nav */
@@ -470,15 +473,36 @@ initSyncUi();
 initTrafficUi();
 
 /* MAPPINGS */
-const CONN_LABEL={'wg-easy':'WG-Easy','openvpn-ui':'OpenVPN'};
+const CONN_LABEL={'wg-easy':'AmneziaWG','openvpn-ui':'OpenVPN'};
+function panelTitle(connection,id=''){
+  const type=CONN_LABEL[connection?.type]||id;
+  const label=connection?.label?.trim();
+  return label&&label!==type?`${label} · ${type}`:type;
+}
+function panelOptionLabel(serverId,connId){
+  const connections=CONFIG.servers[serverId]?.connections||{};
+  const connection=connections[connId];
+  const title=panelTitle(connection,connId);
+  const matching=Object.entries(connections).filter(([id,c])=>panelTitle(c,id).toLowerCase()===title.toLowerCase());
+  if(matching.length<2)return title;
+  const address=c=>{
+    try {
+      const url=new URL(c.url);
+      return url.host+url.pathname.replace(/\/$/,'');
+    }catch{return '';}
+  };
+  const endpoint=address(connection);
+  if(!endpoint||matching.filter(([,c])=>address(c)===endpoint).length>1)
+    return [title,endpoint,connId].filter(Boolean).join(' · ');
+  return `${title} · ${endpoint}`;
+}
 const serverOpts=sel=>entityNames('servers').map(k=>`<option ${k===sel?'selected':''}>${esc(k)}</option>`).join('');
 const routerOpts=sel=>entityNames('routers').map(k=>`<option ${k===sel?'selected':''}>${esc(k)}</option>`).join('');
-// Подключения конкретного сервера: значение — id, подпись — тип.
 const connOptsFor=(serverId,sel)=>{
   const s=CONFIG.servers[serverId];
   if(!s||!s.connections)return '';
-  return Object.entries(s.connections)
-    .map(([cid,c])=>`<option value="${esc(cid)}" ${cid===sel?'selected':''}>${esc(CONN_LABEL[c.type]||c.type||cid)}</option>`).join('');
+  return Object.keys(s.connections)
+    .map(cid=>`<option value="${esc(cid)}" ${cid===sel?'selected':''}>${esc(panelOptionLabel(serverId,cid))}</option>`).join('');
 };
 const connKind=(serverId,connId)=>{
   const c=CONFIG.servers[serverId]&&CONFIG.servers[serverId].connections[connId];
@@ -574,12 +598,13 @@ function connRow(cid,c){
   const isOvpn=c.type==='openvpn-ui';
   tr.open=!c.url;
   tr.innerHTML=`
-    <summary><div class="access-summary-main"><strong class="c-summary-type">${isOvpn?'OpenVPN':'AmneziaWG'}</strong><span class="access-subtitle c-summary-url">${esc(c.url||'Укажите адрес панели')}</span></div><span class="access-chevron" aria-hidden="true">›</span></summary>
+    <summary><div class="access-summary-main"><strong class="c-summary-type">${esc(panelTitle(c,cid))}</strong><span class="access-subtitle c-summary-url">${esc(c.url||'Укажите адрес панели')}</span></div><span class="access-chevron" aria-hidden="true">›</span></summary>
     <div class="access-editor"><div class="access-form-grid">
     <label class="access-field">Тип панели<select class="c-type">
       <option value="wg-easy" ${isOvpn?'':'selected'}>WG-Easy (AmneziaWG)</option>
       <option value="openvpn-ui" ${isOvpn?'selected':''}>openvpn-ui (OpenVPN)</option>
     </select></label>
+    <label class="access-field">Название панели<input class="c-label" value="${esc(c.label||'')}" maxlength="64" placeholder="Например, AWG 3.1"></label>
     <label class="access-field">Адрес панели<input class="c-url" value="${esc(c.url||'')}" placeholder="${isOvpn?'https://host:3443':'https://host:5443'}" spellcheck="false"></label>
     <label class="access-field">Логин<input class="c-user" value="${esc(c.username||'')}" autocomplete="off"></label>
     <label class="access-field">Пароль<input class="c-pass" type="password" value="${esc(c.password||'')}" autocomplete="off"></label>
@@ -589,7 +614,7 @@ function connRow(cid,c){
     </details>
     <div class="access-footer"><span></span><button class="sm danger c-del">Удалить подключение</button></div></div>`;
   tr.addEventListener('input',()=>{
-    $('.c-summary-type',tr).textContent=$('.c-type',tr).value==='openvpn-ui'?'OpenVPN':'AmneziaWG';
+    $('.c-summary-type',tr).textContent=panelTitle({type:$('.c-type',tr).value,label:$('.c-label',tr).value},cid);
     $('.c-summary-url',tr).textContent=$('.c-url',tr).value.trim()||'Укажите адрес панели';
   });
   $('.c-del',tr).onclick=async()=>{
@@ -726,6 +751,7 @@ function routerRow(id,r){
       <label class="access-field">Адреса подключения<textarea class="r-eps" rows="1" wrap="soft" spellcheck="false" placeholder="http://192.168.1.1">${esc(eps)}</textarea><small>По одному в строке, в порядке подключения: сначала LAN, затем облако.</small></label>
       <label class="access-field">Логин<input class="r-user" value="${esc(r.username||'')}" autocomplete="off"></label>
       <label class="access-field">Пароль<input class="r-pass" type="password" value="${esc(r.password||'')}" autocomplete="off"></label>
+      <label class="access-field">Имя нового VPN-клиента<input class="r-client-name" value="${esc(r.clientName||'')}" maxlength="64" spellcheck="false" placeholder="${esc(mwPreferredClientName(id)||'router-ultra')}"><small>Подставляется при создании клиента AWG или OpenVPN.</small></label>
     </div>
     <details class="access-advanced"><summary>Дополнительные параметры</summary>
       <label class="access-check"><input type="checkbox" class="r-insec" ${r.insecure===true?'checked':''}><span>Игнорировать ошибки сертификата</span></label>
@@ -783,7 +809,11 @@ function collectAccess(){
     $$('.conn-row',d).forEach(r=>{
       const cid=r.dataset.cid;
       if(!cid)return;
-      connections[cid]={...(CONFIG.servers[oldId]?.connections?.[cid]||{}),type:$('.c-type',r).value,url:$('.c-url',r).value.trim(),username:$('.c-user',r).value,password:$('.c-pass',r).value,insecure:$('.c-insec',r).checked};
+      const connection={...(CONFIG.servers[oldId]?.connections?.[cid]||{}),type:$('.c-type',r).value,url:$('.c-url',r).value.trim(),username:$('.c-user',r).value,password:$('.c-pass',r).value,insecure:$('.c-insec',r).checked};
+      const label=$('.c-label',r).value.trim();
+      if(label)connection.label=label;
+      else delete connection.label;
+      connections[cid]=connection;
     });
     const domain=$('.s-domain',d).value.trim();
     const useDomain=$('.s-use-domain',d).checked;
@@ -802,6 +832,14 @@ function collectAccess(){
     if(!id){selectAccess('routers');d.open=true;inp.focus();throw new Error('Укажите название роутера');}
     if(Object.hasOwn(routers,id)){selectAccess('routers');d.open=true;inp.focus();throw new Error(`Роутер «${id}» уже существует`);}
     routers[id]={...(CONFIG.routers[oldId]||{}),endpoints:$('.r-eps',d).value.split('\n').map(s=>s.trim()).filter(Boolean),username:$('.r-user',d).value,password:$('.r-pass',d).value,insecure:$('.r-insec',d).checked};
+    const nameField=$('.r-client-name',d);
+    const clientName=nameField.value.trim();
+    if(clientName&&!isVpnClientName(clientName)){
+      selectAccess('routers');d.open=true;nameField.focus();
+      throw new Error('Имя VPN-клиента — от 1 до 64 латинских букв, цифр, дефисов или подчёркиваний. Первый символ — буква или цифра.');
+    }
+    if(clientName)routers[id].clientName=clientName;
+    else delete routers[id].clientName;
     displayOrder.routers.push(id);
     if(oldId&&oldId!==id)routerRenames[oldId]=id;
   });

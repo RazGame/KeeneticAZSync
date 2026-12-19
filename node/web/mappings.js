@@ -1,6 +1,7 @@
 /* Маппинги: обзор без сетевых запросов и мастер с явными действиями. */
 let mappingWizard = null;
-const mwLabel = (server, connection) => connKind(server, connection) === 'openvpn' ? 'OpenVPN' : 'AmneziaWG';
+const mwLabel = (server, connection) => panelOptionLabel(server, connection);
+const isVpnClientName = name => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name);
 const mwOptions = (values, value) => values.map(v => `<option value="${esc(v)}" ${v===value?'selected':''}>${esc(v)}</option>`).join('');
 const mwField = (label, control, hint='') => `<label class="mw-field">${label}${control}${hint?`<span class="mw-hint">${hint}</span>`:''}</label>`;
 const mwButton = (text, action, primary=false) => `<button type="button" data-mw="${action}" class="${primary?'primary':''}">${text}</button>`;
@@ -44,10 +45,25 @@ function openMappingWizard(router, mapping=null){
 function closeMappingWizard(){
   mappingWizard=null;$('#mappingEditor').hidden=true;$('#mappingOverview').hidden=false;renderMappings();
 }
+function mwPreferredClientName(router){
+  const saved=CONFIG.routers[router]?.clientName;
+  if(saved)return saved;
+  const names=new Set(CONFIG.mappings.filter(m=>m.router===router&&m.client.startsWith('router-')&&isVpnClientName(m.client)).map(m=>m.client));
+  return names.size===1?[...names][0]:'';
+}
 function mwSuggestedClient(s){
+  const preferred=mwPreferredClientName(s.form.router);
+  if(preferred)return preferred;
   const clean=v=>String(v).replace(/[^a-zA-Z0-9_-]+/g,'_').replace(/^_+|_+$/g,'');
-  const base=[clean(s.form.router).slice(0,28)||'Router',mwLabel(s.form.server,s.form.connection)==='OpenVPN'?'OVPN':'AWG',clean(s.form.server).slice(0,16)].join('_').slice(0,58);
+  const base=[clean(s.form.router).slice(0,28)||'Router',connKind(s.form.server,s.form.connection)==='openvpn'?'OVPN':'AWG',clean(s.form.server).slice(0,16)].join('_').slice(0,58);
   let result=base,n=2;while(s.clients?.includes(result))result=base+'_'+n++;return result;
+}
+function mwExistingClient(s){
+  const {router,server,connection}=s.form;
+  const preferred=mwPreferredClientName(router);
+  if(s.clients?.includes(preferred))return preferred;
+  const existing=CONFIG.mappings.find(m=>m.router===router&&m.server===server&&m.connection===connection&&s.clients?.includes(m.client));
+  return existing?.client||s.clients?.[0]||'';
 }
 function mwSuggestedInterface(s){
   const base='Antizapret'+(connKind(s.form.server,s.form.connection)==='openvpn'?'OVPN_':'AWG_')+s.form.server.replace(/[^a-zA-Z0-9_-]+/g,'_');
@@ -63,7 +79,7 @@ async function mwLoadList(s,kind){
     const data=await api(url);
     if(mappingWizard!==s)return;
     s[kind]=data[kind]||[];
-    if(client){if(s.clientMode==='new'){if(!f.client)f.client=mwSuggestedClient(s);}else if(!f.client)f.client=s.clients[0]||'';}
+    if(client){if(!f.client)f.client=s.clientMode==='new'?mwSuggestedClient(s):mwExistingClient(s);}
     else if(s.interfaceMode==='new'){if(!f.interface)f.interface=mwSuggestedInterface(s);}else if(!f.interface)f.interface=s.interfaces[0]||'';
   }catch(e){if(mappingWizard===s)s[errorKey]=e.message;}
   finally{if(mappingWizard===s){s.busy=false;renderMappingWizard();}}
@@ -71,7 +87,7 @@ async function mwLoadList(s,kind){
 function mwModes(s,kind){const client=kind==='client',mode=s[client?'clientMode':'interfaceMode'];return `<div class="mw-modes" role="group" aria-label="${client?'Клиент панели':'Интерфейс роутера'}">${['existing','new'].map(v=>`<button type="button" data-mode-kind="${kind}" data-mode="${v}" aria-pressed="${mode===v}">${v==='existing'?(client?'Выбрать клиента':'Использовать существующий'):(client?'Создать клиента':'Создать новый')}</button>`).join('')}</div>`;}
 function mwFormBody(s){
   const f=s.form;
-  if(s.step===0)return `<h3>Куда подключаем VPN</h3><p>Выберите роутер и панель, из которой нужно взять конфигурацию.</p><div class="mw-fields">${mwField('Роутер',`<select data-field="router">${mwOptions(entityNames('routers'),f.router)}</select>`)}${mwField('Сервер',`<select data-field="server">${mwOptions(entityNames('servers'),f.server)}</select>`)}${mwField('Тип подключения',`<select data-field="connection">${connOptsFor(f.server,f.connection)}</select>`)}</div>`;
+  if(s.step===0)return `<h3>Куда подключаем VPN</h3><p>Выберите роутер и панель, из которой нужно взять конфигурацию.</p><div class="mw-fields">${mwField('Роутер',`<select data-field="router">${mwOptions(entityNames('routers'),f.router)}</select>`)}${mwField('Сервер',`<select data-field="server">${mwOptions(entityNames('servers'),f.server)}</select>`)}${mwField('Панель',`<select data-field="connection">${connOptsFor(f.server,f.connection)}</select>`)}</div>`;
   if(s.step===1||s.step===2){
     const client=s.step===1,kind=client?'client':'interface',list=client?s.clients:s.interfaces,mode=s[client?'clientMode':'interfaceMode'],value=f[kind],loadError=s[client?'clientError':'interfaceError'];
     const missing=mode==='existing'&&value&&list&&!list.includes(value);
@@ -108,7 +124,18 @@ function renderMappingWizard(){
   };
   box.onclick=async e=>{
     const btn=e.target.closest('button');if(!btn||s.busy)return;
-    if(btn.dataset.modeKind){const client=btn.dataset.modeKind==='client';s.withSecrets=true;s[client?'clientMode':'interfaceMode']=btn.dataset.mode;f[client?'client':'interface']=btn.dataset.mode==='new'?(client?mwSuggestedClient(s):mwSuggestedInterface(s)):((client?s.clients:s.interfaces)?.includes(f[client?'client':'interface'])?f[client?'client':'interface']:((client?s.clients:s.interfaces)?.[0]||''));s.error='';renderMappingWizard();return;}
+    if(btn.dataset.modeKind){
+      s.withSecrets=true;
+      const create=btn.dataset.mode==='new';
+      if(btn.dataset.modeKind==='client'){
+        s.clientMode=btn.dataset.mode;
+        f.client=create?mwSuggestedClient(s):s.clients?.includes(f.client)?f.client:mwExistingClient(s);
+      }else{
+        s.interfaceMode=btn.dataset.mode;
+        f.interface=create?mwSuggestedInterface(s):s.interfaces?.includes(f.interface)?f.interface:s.interfaces?.[0]||'';
+      }
+      s.error='';renderMappingWizard();return;
+    }
     if(btn.dataset.mw)await mappingWizardAction(s,btn.dataset.mw);
   };
 }
@@ -137,7 +164,10 @@ async function mappingWizardAction(s,action){
     if(s.step===1){
       f.client=f.client.trim();if(!s.clients||s.clientError)throw new Error('Сначала загрузите список клиентов');
       if(s.clientMode==='existing'&&!s.clients.includes(f.client))throw new Error('Выберите существующего клиента');
-      if(s.clientMode==='new'&&(!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(f.client)||s.clients.includes(f.client)))throw new Error('Введите уникальное имя: 1–64 латинских буквы, цифры, дефис или подчёркивание');
+      if(s.clientMode==='new'){
+        if(!isVpnClientName(f.client))throw new Error('Введите имя из 1–64 латинских букв, цифр, дефисов или подчёркиваний. Первый символ — буква или цифра.');
+        if(s.clients.includes(f.client))throw new Error('Клиент с таким именем уже есть. Выберите его из списка или задайте другое имя.');
+      }
       s.step=2;await mwLoadList(s,'interfaces');return;
     }
     if(s.step===2){

@@ -30,7 +30,7 @@ async function pollSyncStatus(){
   syncStatusPoll.running=true;const epoch=syncStatusPoll.epoch;
   const queue=syncView.groups.filter(g=>!syncRouterBusy(g.router)&&(syncStatusPoll.due.get(g.router)||0)<=Date.now());
   try{
-    await Promise.all(Array.from({length:Math.min(2,queue.length)},async()=>{
+    await Promise.all(Array.from({length:Math.min(4,queue.length)},async()=>{
       while(queue.length&&epoch===syncStatusPoll.epoch&&syncStatusVisible()){
         const group=queue.shift();if(!syncRouterBusy(group.router))await refreshSyncRouter(group);
       }
@@ -83,12 +83,18 @@ function makeSyncEntry(mapping){
   return r;
 }
 
-function updateSyncConnections(group,interfaces,error=''){
+function updateSyncConnections(group,interfaces,error='',errorCode=''){
   recordTrafficRouterState(group.router,interfaces,error);
+  const names=new Set(group.rows.map(r=>String(r.mapping.interface).replace(/^["'\s]+|["'\s]+$/g,'')));
+  if(group.unmappedStatus){
+    const active=error?[]:Object.entries(interfaces).filter(([desc,i])=>i.up&&i.connected&&/^(Wireguard|OpenVPN)\d+$/.test(i.name)&&!names.has(desc));
+    group.unmappedStatus.textContent=active.length?'Подключено вне списка · '+active.map(([desc])=>desc).join(', '):'';
+    group.unmappedStatus.hidden=!active.length;
+  }
   for(const r of group.rows){
     const desc=String(r.mapping.interface).replace(/^["'\s]+|["'\s]+$/g,'');
     r.info=error?null:interfaces[desc];r.switchWrap.hidden=true;
-    if(error){syncStatus(r.vpnStatus,'Недоступен','error');r.vpnStatus.title=error;refreshSpeedTestEntry(r);continue;}
+    if(error){syncStatus(r.vpnStatus,errorCode==='ROUTER_FORBIDDEN'?'Доступ отклонён (403)':'Недоступен','error');r.vpnStatus.title=error;refreshSpeedTestEntry(r);continue;}
     r.vpnStatus.removeAttribute('title');
     if(!r.info){syncStatus(r.vpnStatus,'Не создан','warn');refreshSpeedTestEntry(r);continue;}
     if(r.info.connected)syncStatus(r.vpnStatus,'Подключено','ok');
@@ -107,18 +113,18 @@ async function refreshSyncRouter(group,sequence=syncView.sequence){
   }
   if(!read){
     read={epoch,version};
-    read.promise=api(`/api/router-status?router=${encodeURIComponent(router)}`,undefined,45000)
+    read.promise=api(`/api/router-status?router=${encodeURIComponent(router)}`,undefined,20000)
       .catch(e=>({ok:false,error:e.message}))
       .finally(()=>{if(syncStatusPoll.reads.get(router)===read)syncStatusPoll.reads.delete(router);});
     syncStatusPoll.reads.set(router,read);
   }
   const data=await read.promise;
   if(sequence!==syncView.sequence||epoch!==syncStatusPoll.epoch||version!==(syncStatusPoll.versions.get(router)||0)||!syncStatusVisible())return;
-  updateSyncConnections(group,data.interfaces||{},data.ok?'':data.error||'Роутер недоступен');
+  updateSyncConnections(group,data.interfaces||{},data.ok?'':data.error||'Роутер недоступен',data.code);
   const now=Date.now(),fast=syncStatusPoll.fast.get(router),target=fast&&group.rows.find(r=>r.mapping.name===fast.mapping);
   if(fast&&(now>=fast.until||target?.info?.connected))syncStatusPoll.fast.delete(router);
   const failures=data.ok?0:(syncStatusPoll.errors.get(router)||0)+1;syncStatusPoll.errors.set(router,failures);
-  syncStatusPoll.due.set(router,now+(failures?Math.min(60000,15000*2**Math.min(failures,2)):syncStatusPoll.fast.has(router)?2000:15000));
+  syncStatusPoll.due.set(router,now+(failures?60000:syncStatusPoll.fast.has(router)?2000:30000));
   scheduleSyncStatus();
 }
 
@@ -136,17 +142,18 @@ async function loadSync(){
     syncView.rows=[];syncView.groups=[];const box=$('#cards');box.innerHTML='';
     for(const[router,items]of groups){
       const el=document.createElement('section');el.className='ss-router';
-      el.innerHTML=`<header class="ss-router-head"><label class="ss-select"><input type="checkbox" aria-label="Выбрать все подключения роутера ${esc(router)}"></label><div class="ss-router-identity">${accessIcon(true)}<div><strong class="ss-router-name">${esc(router)}</strong><span class="ss-router-count">Подключений: ${items.length}</span></div></div></header><div class="ss-list"><div class="ss-columns" aria-hidden="true"><span></span><span>Подключение</span><span>VPN на роутере</span><span>Настройки</span><span></span></div></div>`;
-      const group={el,router,rows:[],checkbox:$('header input',el)};
+      el.innerHTML=`<header class="ss-router-head"><label class="ss-select"><input type="checkbox" aria-label="Выбрать все подключения роутера ${esc(router)}"></label><div class="ss-router-identity">${accessIcon(true)}<div><strong class="ss-router-name">${esc(router)}</strong><span class="ss-router-count">Подключений: ${items.length}</span><div class="ss-status ok ss-unmapped" role="status" hidden></div></div></div></header><div class="ss-list"><div class="ss-columns" aria-hidden="true"><span></span><span>Подключение</span><span>VPN на роутере</span><span>Настройки</span><span></span></div></div>`;
+      const group={el,router,rows:[],checkbox:$('header input',el),unmappedStatus:$('.ss-unmapped',el)};
       for(const m of items){const r=makeSyncEntry(m);r.group=group;r.checkbox.checked=selected.has(m.name);group.rows.push(r);syncView.rows.push(r);$('.ss-list',el).appendChild(r.entry);}
       group.checkbox.onchange=()=>{group.rows.forEach(r=>r.checkbox.checked=group.checkbox.checked);refreshSyncUi();};
       syncView.groups.push(group);box.appendChild(el);
     }
     if(!groups.size)box.innerHTML='<div class="ss-empty">Нет подключений для синхронизации. Добавьте связь на вкладке «Маппинги» и включите для неё синхронизацию.</div>';
     $('#syncmsg').textContent=`Подключений: ${syncView.rows.length} · роутеров: ${groups.size}`;
+    startSyncStatus();
     await restoreSpeedTest();
   }catch(e){syncView.progress='Не удалось загрузить подключения: '+e.message;}
-  finally{syncView.loading=false;refreshSyncUi();startSyncStatus();}
+  finally{syncView.loading=false;refreshSyncUi();scheduleSyncStatus();}
 }
 
 async function checkSyncRow(r,options){

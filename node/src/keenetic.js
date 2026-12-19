@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import { request, createJar } from './util/http.js';
 import { setTimeout as delay } from 'node:timers/promises';
+import { authenticateNdw4, ndw4AuthUrl } from './keenetic-ndw4.js';
 
 const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -18,49 +19,64 @@ export class Keenetic {
 
   async _authOn(base, signal) {
     const jar = createJar();
-    let realm, challenge;
+    const url = base + '/auth';
+    const opts = { url, jar, insecure: this.insecure, signal };
     // Облако (KeenDNS) может отдать 503/пусто на первый запрос — будит туннель. Ретраим.
     // Короткий per-attempt timeout: мёртвый endpoint фейлится быстро, а не висит.
     for (let i = 0; i < 4; i++) {
       signal?.throwIfAborted();
-      const r = await request({ url: base + '/auth', jar, insecure: this.insecure, timeout: 8000, signal }).catch(error => {
+      const r = await request({ ...opts, timeout: 8000 }).catch(error => {
         if (signal?.aborted) throw error;
         return null;
       });
-      if (r) {
-        realm = r.headers['x-ndm-realm'];
-        challenge = r.headers['x-ndm-challenge'];
+      if (r?.status === 403) throw Object.assign(new Error('Веб-доступ к роутеру отклонён (HTTP 403)'), { code: 'ROUTER_FORBIDDEN' });
+      if (r?.status === 401) {
+        const ndw4 = ndw4AuthUrl(url, r.headers['www-authenticate']);
+        let legacy = r;
+        if (ndw4) {
+          const authenticated = await authenticateNdw4({ ...opts, url: ndw4, username: this.username, password: this.password });
+          if (authenticated) return { jar, realm: r.headers['x-ndm-realm'] };
+          legacy = await request({ ...opts, timeout: 8000 });
+        }
+        if (legacy.status === 403) throw Object.assign(new Error('Веб-доступ к роутеру отклонён (HTTP 403)'), { code: 'ROUTER_FORBIDDEN' });
+        const realm = legacy.headers['x-ndm-realm'];
+        const challenge = legacy.headers['x-ndm-challenge'];
+        if (realm && challenge) {
+          const token = sha256(challenge + md5(`${this.username}:${realm}:${this.password}`));
+          const body = JSON.stringify({ login: this.username, password: token });
+          const ar = await request({
+            ...opts, method: 'POST', headers: { 'Content-Type': 'application/json' }, body, timeout: 12000,
+          });
+          if (ar.status !== 200) throw new Error(`auth HTTP ${ar.status}`);
+          return { jar, realm };
+        }
       }
-      if (realm && challenge) break;
-      await delay(1500, undefined, { signal });
+      if (i < 3) await delay(1500, undefined, { signal });
     }
-    if (!realm || !challenge) throw new Error('нет challenge (роутер недоступен/туннель спит)');
-
-    const token = sha256(challenge + md5(`${this.username}:${realm}:${this.password}`));
-    const body = JSON.stringify({ login: this.username, password: token });
-    const ar = await request({
-      url: base + '/auth', method: 'POST', jar, insecure: this.insecure,
-      headers: { 'Content-Type': 'application/json' }, body, timeout: 12000, signal,
-    });
-    if (ar.status !== 200) throw new Error(`auth HTTP ${ar.status}`);
-    return { jar, realm };
+    throw new Error('нет challenge (роутер недоступен/туннель спит)');
   }
 
-  async connect({ signal } = {}) {
+  async connect({ signal, endpointTimeout } = {}) {
     const errs = [];
+    let denied = 0;
     for (const base of this.endpoints) {
       try {
         signal?.throwIfAborted();
-        const { jar } = await this._authOn(base, signal);
+        const deadline = endpointTimeout ? AbortSignal.timeout(endpointTimeout) : null;
+        const endpointSignal = deadline && signal ? AbortSignal.any([signal, deadline]) : deadline || signal;
+        const { jar } = await this._authOn(base, endpointSignal);
         this.base = base;
         this.jar = jar;
         return base;
       } catch (e) {
         if (signal?.aborted) throw e;
-        errs.push(`${base} — ${e.message}`);
+        if (e.code === 'ROUTER_FORBIDDEN') denied++;
+        errs.push(`${base} — ${e.name === 'TimeoutError' || e.code === 'ABORT_ERR' ? 'таймаут авторизации' : e.message}`);
       }
     }
-    throw new Error('не удалось авторизоваться ни на одном endpoint:\n      ' + errs.join('\n      '));
+    const error = new Error('не удалось авторизоваться ни на одном endpoint:\n      ' + errs.join('\n      '));
+    if (denied && denied === errs.length) error.code = 'ROUTER_FORBIDDEN';
+    throw error;
   }
 
   // commands: массив строк CLI. Возвращает распарсенный ответ RCI.
@@ -224,15 +240,15 @@ export class Keenetic {
   }
 
   // Состояния интерфейсов (по description): up/down, connected (yes/no), link.
-  async interfaceStates() {
+  async interfaceStates({ signal } = {}) {
     let data;
     try {
-      const r = await request({ url: this.base + '/rci/show/interface', jar: this.jar, insecure: this.insecure, timeout: 20000 });
-      if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+      const r = await request({ url: this.base + '/rci/show/interface', jar: this.jar, insecure: this.insecure, timeout: 20000, signal });
+      if (r.status !== 200) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
       data = JSON.parse(r.text);
       if (!data || typeof data !== 'object' || Array.isArray(data) || data.error) throw new Error('неверный ответ роутера');
     } catch (e) {
-      throw new Error('Не удалось получить состояние интерфейсов: ' + e.message);
+      throw new Error('Не удалось получить состояние интерфейсов: ' + e.message, { cause: e });
     }
     const result = {};
     if (data && typeof data === 'object') {

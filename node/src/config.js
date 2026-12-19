@@ -94,6 +94,9 @@ export function validateConfig(cfg) {
     for (const conn of Object.values(s.connections)) {
       if (!record(conn)) throw new Error('Подключение должно быть объектом');
       for (const field of ['username', 'password', 'url']) if (conn[field] !== undefined && typeof conn[field] !== 'string') throw new Error(`Поле ${field} должно быть строкой`);
+      if (conn.label !== undefined && (typeof conn.label !== 'string' || conn.label.length > 64 || /[\x00-\x1f\x7f]/.test(conn.label))) {
+        throw new Error('Название панели должно содержать до 64 символов без переносов строк');
+      }
       if (conn.insecure !== undefined && typeof conn.insecure !== 'boolean') throw new Error('insecure должен быть логическим значением');
       if (conn.type !== undefined && !['wg-easy', 'openvpn-ui'].includes(conn.type)) throw new Error('Неизвестный тип панели');
       if (conn.url) httpUrl(conn.url);
@@ -103,6 +106,11 @@ export function validateConfig(cfg) {
     commandText(id, 'роутер');
     if (!record(router)) throw new Error('Роутер должен быть объектом');
     for (const field of ['username', 'password', 'endpoint']) if (router[field] !== undefined && typeof router[field] !== 'string') throw new Error(`Поле ${field} должно быть строкой`);
+    if (router.clientName !== undefined && router.clientName !== '' &&
+        (typeof router.clientName !== 'string' || router.clientName.trim() !== router.clientName ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(router.clientName))) {
+      throw new Error('Имя VPN-клиента должно содержать от 1 до 64 латинских букв, цифр, дефисов или подчёркиваний и начинаться с буквы или цифры');
+    }
     if (router.endpoints !== undefined && (!Array.isArray(router.endpoints) || router.endpoints.some(e => typeof e !== 'string'))) throw new Error('endpoints должен быть списком URL');
     for (const endpoint of (Array.isArray(router?.endpoints) ? router.endpoints : [router?.endpoint]).filter(Boolean)) httpUrl(endpoint);
   }
